@@ -1,11 +1,12 @@
-import { BOARD_COLUMNS, BOARD_LABELS, EXPORT_SHEET_NAME, COUNTRY_CODES } from "./constants";
+import { BOARD_COLUMNS, BOARD_LABELS, EXPORT_SHEET_NAME, COUNTRY_CODES, STATUS_CONFIG } from "./constants";
 import { normalizeText } from "./search";
-import { BoardType, CardItem, Comment, Contact } from "./types";
+import { validateEmail, validatePhone } from "./validation/board";
+import { BoardType, Comment, Contact, NegotiationStatus } from "./types";
 
 export type ImportRowOutcome = {
   row: number;
   name: string;
-  status: "importado" | "duplicado" | "error"; 
+  status: "importado" | "duplicado" | "error" | "omitida";
   detail?: string;
 };
 
@@ -13,6 +14,8 @@ export type ImportSheetOutcome = {
   sheetName: string;
   boardType: BoardType | null;
   rows: ImportRowOutcome[];
+  /** Mensaje general de la hoja (p. ej. cuando no se encontró la hoja buscada). */
+  message?: string;
 };
 
 // 5.2.3: las celdas con varios valores (notas, contactos) se separan con ";".
@@ -30,7 +33,32 @@ const HEADER_ALIASES = {
   country: ["pais"],
   stage: ["columna", "etapa"],
   notes: ["notas", "nota", "comentarios", "comentario", "respuesta"],
+  status: ["estado"],
+  createdAt: ["fecha de creacion", "fecha creacion", "fecha"],
 };
+
+// Mapa etiqueta/clave (normalizadas) -> clave de estado, para re-leer la
+// columna "Estado" de la exportación ("Activa" -> "activa", etc.).
+const STATUS_BY_LABEL = new Map<string, NegotiationStatus>();
+for (const [key, cfg] of Object.entries(STATUS_CONFIG)) {
+  STATUS_BY_LABEL.set(normalizeText(cfg.label), key as NegotiationStatus);
+  STATUS_BY_LABEL.set(normalizeText(key), key as NegotiationStatus);
+}
+
+function parseStatus(raw: string): NegotiationStatus | null {
+  const text = toNullable(raw);
+  if (!text) return null;
+  return STATUS_BY_LABEL.get(normalizeText(text)) ?? null;
+}
+
+// La exportación guarda la fecha como valor de fecha (ISO al leerla). Se
+// recupera la original; si no viene o no es válida, se deja null (hoy).
+function parseCreatedAt(raw: string): string | null {
+  const text = toNullable(raw);
+  if (!text) return null;
+  const date = new Date(text);
+  return Number.isNaN(date.getTime()) ? null : date.toISOString();
+}
 
 function resolveBoardType(sheetName: string): BoardType | null {
   const normalized = normalizeText(sheetName.trim());
@@ -56,7 +84,6 @@ function cellText(cell: import("exceljs").Cell): string {
   const value = cell.value;
   if (value === null || value === undefined) return "";
   if (typeof value === "object") {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     if ("hyperlink" in value) {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const textVal = (value as any).text;
@@ -71,11 +98,27 @@ function cellText(cell: import("exceljs").Cell): string {
     if ("richText" in value) return (value as any).richText.map((part: any) => part.text).join("");
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     if ("text" in value) return String((value as any).text).trim();
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    if ("result" in value) return (value as any).result === undefined ? "" : String((value as any).result).trim();
+    if ("result" in value) {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const result = (value as any).result;
+      if (result === undefined || result === null) return "";
+      if (result instanceof Date) return result.toISOString();
+      if (typeof result === "object") {
+        // p. ej. { error: '#VALUE!' }: usar el texto de la fórmula como respaldo.
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        return "error" in result ? String((result as any).error) : String((value as any).formula ?? "").trim();
+      }
+      return String(result).trim();
+    }
     if (value instanceof Date) return value.toISOString();
   }
   return String(value).trim();
+}
+
+// ¿La celda contiene una fecha de Excel? Sirve para detectar fechas donde se
+// espera texto (p. ej. una fecha en la columna "Empresa"/"Nombre").
+function cellIsDate(cell: import("exceljs").Cell): boolean {
+  return cell.value instanceof Date;
 }
 
 // Un valor vacío, o el literal "null" (así exporta la app los datos faltantes),
@@ -146,6 +189,20 @@ export function parseContacts(
   return contacts;
 }
 
+// Primer problema de correo/teléfono entre los contactos de una fila, o null si
+// todos son válidos (QA 3.5). Reusa la validación del servidor (fuente de verdad).
+function findContactError(contacts: Contact[]): string | null {
+  for (const contact of contacts) {
+    if (contact.email && !validateEmail(contact.email).ok) {
+      return `Correo inválido: "${contact.email}".`;
+    }
+    if (contact.phone && !validatePhone(contact.phone).ok) {
+      return `Teléfono inválido: "${contact.phone}".`;
+    }
+  }
+  return null;
+}
+
 function chunk<T>(items: T[], size: number): T[][] {
   const chunks: T[][] = [];
   for (let i = 0; i < items.length; i += size) {
@@ -182,9 +239,23 @@ export async function downloadImportTemplate() {
   document.body.removeChild(link);
 }
 
+// Nombres ya existentes en el pipeline+tipo, leídos del servidor (base
+// COMPLETA, no solo lo que el cliente tenga cargado). Antes se comparaba contra
+// las tarjetas visibles y, con >1000 registros, reimportar creaba repetidos.
+async function fetchExistingNames(
+  boardType: BoardType,
+  pipelineId: string
+): Promise<string[]> {
+  const params = new URLSearchParams({ type: boardType, pipeline: pipelineId });
+  const res = await fetch(`/api/board/names?${params}`);
+  if (!res.ok) {
+    throw new Error(`No se pudieron verificar los duplicados (HTTP ${res.status}).`);
+  }
+  return (await res.json()) as string[];
+}
+
 export async function importWorkbookFile(
   file: File,
-  existingCardsByBoard: Record<BoardType, CardItem[]>,
   currentBoardType: BoardType,
   pipelineId: string
 ): Promise<ImportSheetOutcome[]> {
@@ -201,16 +272,11 @@ export async function importWorkbookFile(
     // Solo importa la pestaña correspondiente al tablero actual
     if (sheetBoardType !== currentBoardType) continue;
 
-    const existingCards = existingCardsByBoard[currentBoardType];
-    
-    // Validamos duplicados SOLO contra tarjetas visibles en la vista actual
-    const validColumnIds = new Set(BOARD_COLUMNS[currentBoardType].map(c => c.id));
-    const seenNames = new Set(
-      existingCards
-        .filter(card => validColumnIds.has(card.columnId))
-        .map((card) => normalizeText(card.name))
-    );
-    
+    // Duplicados contra la base COMPLETA del pipeline+tipo (servidor), más los
+    // que vayan apareciendo dentro del propio archivo.
+    const existingNames = await fetchExistingNames(currentBoardType, pipelineId);
+    const seenNames = new Set(existingNames.map((name) => normalizeText(name)));
+
     const rows: ImportRowOutcome[] = [];
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const toCreate: any[] = [];
@@ -235,17 +301,46 @@ export async function importWorkbookFile(
         }
         return "";
       };
+      const getCell = (keys: string[]) => {
+        for (const k of keys) {
+          if (headers[k]) return row.getCell(headers[k]);
+        }
+        return null;
+      };
 
       // Solo extraemos los datos que nos interesan (se omiten Industria, Sector, etc.)
       const contactNamesRaw = isExportLayout ? getVal(["contacto"]) : getVal(HEADER_ALIASES.contactName);
+
+      // Fecha donde se espera el nombre/empresa (QA 3.2): marcar la fila con error.
+      const nameCell = isExportLayout ? getCell(["nombre"]) : getCell(HEADER_ALIASES.company);
+      if (nameCell && cellIsDate(nameCell)) {
+        rows.push({
+          row: rowNumber,
+          name: "",
+          status: "error",
+          detail: "La columna del nombre contiene una fecha, no un texto.",
+        });
+        return;
+      }
+
       const name = isExportLayout
         ? toNullable(getVal(["nombre"]))
         : toNullable(getVal(HEADER_ALIASES.company)) ??
           toNullable(splitMultiValue(contactNamesRaw)[0]);
-      if (!name) return;
+
+      // Fila sin empresa ni nombre: se cuenta como "omitida" (QA 3.4), no en silencio.
+      if (!name) {
+        rows.push({
+          row: rowNumber,
+          name: "",
+          status: "omitida",
+          detail: "Fila sin empresa ni nombre.",
+        });
+        return;
+      }
 
       const normalizedName = normalizeText(name);
-      
+
       if (seenNames.has(normalizedName)) {
         rows.push({
           row: rowNumber,
@@ -271,7 +366,18 @@ export async function importWorkbookFile(
         },
         mappedCountry.code
       );
+
+      // Correo/teléfono inválidos (QA 3.5): se reporta la fila y NO se importa.
+      const contactError = findContactError(contacts);
+      if (contactError) {
+        rows.push({ row: rowNumber, name, status: "error", detail: contactError });
+        return;
+      }
+
       const comments = parseNotes(getVal(HEADER_ALIASES.notes));
+      const status = parseStatus(getVal(HEADER_ALIASES.status));
+      const createdAt =
+        parseCreatedAt(getVal(HEADER_ALIASES.createdAt)) ?? new Date().toISOString();
 
       let columnId = resolveColumnId(currentBoardType, getVal(HEADER_ALIASES.stage));
       if (!columnId) {
@@ -279,13 +385,14 @@ export async function importWorkbookFile(
       }
 
       seenNames.add(normalizedName);
-      
+
       toCreate.push({
         name,
         columnId,
-        createdAt: new Date().toISOString(),
+        createdAt,
         comments,
         contacts,
+        status,
       });
       rows.push({ row: rowNumber, name, status: "importado" });
     });
@@ -298,11 +405,14 @@ export async function importWorkbookFile(
   }
 
   if (outcomes.length === 0) {
-     outcomes.push({ 
-       sheetName: `No se encontró pestaña para ${BOARD_LABELS[currentBoardType]}`, 
-       boardType: null, 
-       rows: [] 
-     });
+    // QA 3.3: no se encontró la hoja esperada; listamos las hojas del archivo.
+    const found = workbook.worksheets.map((w) => w.name).join(", ") || "(ninguna)";
+    outcomes.push({
+      sheetName: `No se encontró la hoja "${BOARD_LABELS[currentBoardType]}"`,
+      boardType: null,
+      rows: [],
+      message: `No se encontró la hoja "${BOARD_LABELS[currentBoardType]}". Hojas encontradas: ${found}.`,
+    });
   }
 
   return outcomes;

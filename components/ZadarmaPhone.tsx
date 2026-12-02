@@ -260,7 +260,7 @@ export function ZadarmaPhone() {
       <button
         onClick={() => setMinimizado((v) => !v)}
         title={minimizado ? "Abrir teléfono" : "Minimizar teléfono"}
-        className="fixed bottom-5 right-5 z-[65] flex h-14 w-14 items-center justify-center rounded-full bg-green-600 text-white shadow-xl ring-1 ring-black/30 transition hover:scale-105 hover:bg-green-500 active:scale-95"
+        className="fixed bottom-5 right-5 z-40 flex h-14 w-14 items-center justify-center rounded-full bg-green-600 text-white shadow-xl ring-1 ring-black/30 transition hover:scale-105 hover:bg-green-500 active:scale-95"
       >
         {minimizado ? <IconoTelefono className="h-6 w-6" /> : <IconoMinimizar className="h-6 w-6" />}
       </button>

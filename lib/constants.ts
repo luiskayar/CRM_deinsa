@@ -1,17 +1,18 @@
 import { getCountries, getCountryCallingCode } from "libphonenumber-js";
-import { BoardType, Column, NegotiationStatus, Pipeline } from "./types";
+import { BoardType, Column, NegotiationStatus } from "./types";
 
-// Pipeline de las tarjetas que ya existían antes de 5.2.2. No se guarda en
-// Firestore: siempre existe, y toda tarjeta sin pipelineId pertenece a él.
-export const DEFAULT_PIPELINE: Pipeline = { id: "deinsa", name: "Deinsa Global" };
-
+// Nombre de la tabla de pipelines en Supabase.
 export const PIPELINE_COLLECTION = "crm_pipelines";
 
 export const PIPELINE_NAME_MAX_LENGTH = 50;
 
-// Slugs que no pueden usarse como pipeline: el default y las rutas propias de la app.
+// Pipeline protegido con datos comerciales reales: no se puede eliminar desde la
+// interfaz ni desde la API (QA 5.7).
+export const PROTECTED_PIPELINE_ID = "deinsa";
+
+// Slugs que no pueden usarse como pipeline: las rutas propias de la app. Ya no
+// hay un pipeline "por defecto" hardcodeado; todos viven en la base de datos.
 export const RESERVED_PIPELINE_SLUGS = new Set([
-  DEFAULT_PIPELINE.id,
   "login",
   "api",
   "negociaciones",
@@ -36,8 +37,8 @@ export const BOARD_COLUMNS: Record<BoardType, Column[]> = {
   ],
 };
 
-// Prefijo "crm_" para no colisionar con colecciones de otros proyectos Deinsa
-// que puedan compartir la misma base de Firestore.
+// Tabla de Supabase de cada tablero (una por tablero, igual que las colecciones
+// de Firebase). El prefijo "crm_" evita colisiones con otros proyectos Deinsa.
 export const BOARD_COLLECTION: Record<BoardType, string> = {
   negociaciones: "crm_negociaciones",
   alianzas: "crm_alianzas",
@@ -56,6 +57,13 @@ export const BOARD_ITEM_LABEL: Record<BoardType, string> = {
 export const BOARD_ITEM_OF_PHRASE: Record<BoardType, string> = {
   negociaciones: "de la",
   alianzas: "del",
+};
+
+// Frase con el artículo correcto para confirmar el borrado (QA 5.5): evita el
+// "¿Eliminar esta aliado?" al construir el texto concatenando el artículo.
+export const BOARD_ITEM_DELETE_PHRASE: Record<BoardType, string> = {
+  negociaciones: "esta negociación",
+  alianzas: "este aliado",
 };
 
 export const BOARD_ITEM_NEW_LABEL: Record<BoardType, string> = {
@@ -94,6 +102,20 @@ export const STATUS_CONFIG: Record<NegotiationStatus, { label: string; color: st
   activa: { label: "Activa", color: "#22c55e" },
   muyActiva: { label: "Muy activa", color: "#3b82f6" },
 };
+
+// Devuelve true solo si el valor es uno de los estados conocidos.
+export function isValidStatus(status: unknown): status is NegotiationStatus {
+  return typeof status === "string" && status in STATUS_CONFIG;
+}
+
+// Lectura segura del estado: si el valor está fuera del mapa (dato corrupto,
+// p. ej. "hackeado"), devuelve null en vez de reventar al leer `.color`. El
+// render lo trata como "Sin estado".
+export function getStatusConfig(
+  status: unknown
+): { label: string; color: string } | null {
+  return isValidStatus(status) ? STATUS_CONFIG[status] : null;
+}
 
 export type ColumnAccent = "neutral" | "blue" | "orange" | "amber" | "green" | "red";
 

@@ -7,6 +7,7 @@ const STATUS_STYLES: Record<string, string> = {
   importado: "text-green-400",
   duplicado: "text-amber-400", // 🔥 Volvemos a color ámbar y texto 'duplicado'
   error: "text-red-400",
+  omitida: "text-neutral-400",
 };
 
 export function ImportResultModal({
@@ -43,6 +44,7 @@ export function ImportResultModal({
             const imported = sheet.rows.filter((r) => r.status === "importado").length;
             const duplicated = sheet.rows.filter((r) => r.status === "duplicado").length;
             const errored = sheet.rows.filter((r) => r.status === "error").length;
+            const omitted = sheet.rows.filter((r) => r.status === "omitida").length;
             const issues = sheet.rows.filter((r) => r.status !== "importado");
 
             return (
@@ -58,8 +60,8 @@ export function ImportResultModal({
 
                 {!sheet.boardType ? (
                   <p className="mt-1 text-xs text-neutral-500">
-                    No se reconoce a qué tablero corresponde esta hoja. No se importó
-                    ningún registro desde aquí.
+                    {sheet.message ??
+                      "No se reconoce a qué tablero corresponde esta hoja. No se importó ningún registro desde aquí."}
                   </p>
                 ) : (
                   <>
@@ -69,6 +71,8 @@ export function ImportResultModal({
                       <span className="text-amber-400">{duplicated} duplicados</span>
                       {" · "}
                       <span className="text-red-400">{errored} con error</span>
+                      {" · "}
+                      <span className="text-neutral-400">{omitted} omitidas</span>
                     </p>
                     {issues.length > 0 && (
                       <div className="mt-2 flex flex-col gap-1 rounded-md border border-neutral-800 bg-neutral-900 p-2">

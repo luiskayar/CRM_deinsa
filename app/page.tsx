@@ -1,6 +1,8 @@
 import { redirect } from "next/navigation";
-import { DEFAULT_PIPELINE } from "@/lib/constants";
+import { getFirstPipelineId } from "@/lib/server/pipelines";
 
-export default function Home() {
-  redirect(`/${DEFAULT_PIPELINE.id}/negociaciones`);
+export default async function Home() {
+  // El pipeline de aterrizaje sale de la base de datos (el más antiguo).
+  const pipelineId = await getFirstPipelineId();
+  redirect(pipelineId ? `/${pipelineId}/negociaciones` : "/login");
 }

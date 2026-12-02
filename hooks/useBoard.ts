@@ -2,7 +2,6 @@
 
 import { useEffect, useMemo, useState, useCallback } from "react";
 import { useRouter } from "next/navigation";
-import { DEFAULT_PIPELINE } from "@/lib/constants";
 import { BoardType, CardItem, Comment, Contact, NegotiationStatus } from "@/lib/types";
 
 function createCommentId() {
@@ -34,6 +33,8 @@ export function useBoard(boardType: BoardType, pipelineId: string) {
   const [cards, setCards] = useState<CardItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  // Aviso de edición concurrente (respuesta 409 del servidor).
+  const [conflict, setConflict] = useState<string | null>(null);
 
   const loadCards = useCallback(async () => {
     try {
@@ -42,7 +43,8 @@ export function useBoard(boardType: BoardType, pipelineId: string) {
       setError(null);
     } catch (err: unknown) {
       if (err instanceof PipelineNotFoundError) {
-        router.replace(`/${DEFAULT_PIPELINE.id}/${boardType}`);
+        // La ruta raíz de la sección resuelve el primer pipeline de la BD.
+        router.replace(`/${boardType}`);
         return;
       }
       if (err instanceof SessionEndedError) {
@@ -76,22 +78,42 @@ export function useBoard(boardType: BoardType, pipelineId: string) {
     return map;
   }, [cards]);
 
-  // Función interna para hablar con la API (reemplazamos any por unknown)
-  async function apiRequest(action: string, id?: string, payload?: unknown) {
-    await fetch("/api/board", {
+  // Función interna para hablar con la API. Devuelve true si el servidor aceptó
+  // el cambio; false ante un conflicto de concurrencia (409), que además deja
+  // un aviso y recarga los datos más recientes.
+  async function apiRequest(
+    action: string,
+    id?: string,
+    payload?: unknown,
+    expectedUpdatedAt?: string | null
+  ) {
+    const res = await fetch("/api/board", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ type: boardType, pipelineId, action, id, payload }),
+      body: JSON.stringify({ type: boardType, pipelineId, action, id, payload, expectedUpdatedAt }),
     });
+
+    if (res.status === 409) {
+      const data = await res.json().catch(() => null);
+      setConflict(
+        data?.error ??
+          "Esta tarjeta fue modificada por otra persona. Recarga para ver los cambios."
+      );
+      await loadCards(); // Traemos la versión más reciente.
+      return false;
+    }
+
     await loadCards(); // Refrescamos los datos después de escribir
+    return res.ok;
   }
 
   async function moveCard(cardId: string, newColumnId: string) {
+    const current = cards.find((card) => card.id === cardId);
     // UI Optimista
     setCards((prev) =>
       prev.map((card) => (card.id === cardId ? { ...card, columnId: newColumnId } : card))
     );
-    await apiRequest("move", cardId, { columnId: newColumnId });
+    await apiRequest("move", cardId, { columnId: newColumnId }, current?.updatedAt);
   }
 
   async function addCard(columnId: string, name: string) {
@@ -139,13 +161,15 @@ export function useBoard(boardType: BoardType, pipelineId: string) {
       optimisticPatch.status = updates.status ?? undefined;
     }
 
+    const current = cards.find((card) => card.id === cardId);
+
     // UI Optimista: igual que moveCard, no esperamos al fetch (ni al
     // siguiente ciclo de polling) para reflejar el cambio en pantalla.
     setCards((prev) =>
       prev.map((card) => (card.id === cardId ? { ...card, ...optimisticPatch } : card))
     );
 
-    await apiRequest("update", cardId, payload);
+    return apiRequest("update", cardId, payload, current?.updatedAt);
   }
 
   async function deleteCard(cardId: string) {
@@ -158,6 +182,8 @@ export function useBoard(boardType: BoardType, pipelineId: string) {
     cardsByColumn,
     loading,
     error,
+    conflict,
+    dismissConflict: () => setConflict(null),
     moveCard,
     addCard,
     updateCard,

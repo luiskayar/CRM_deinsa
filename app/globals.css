@@ -18,6 +18,41 @@ body {
   background: var(--background);
   color: var(--foreground);
   font-family: var(--font-sans), Arial, Helvetica, sans-serif;
+  /* La página nunca debe tener scroll horizontal; solo el tablero kanban dentro
+     de su contenedor (.board-scroll). (QA 4.1) */
+  overflow-x: hidden;
+}
+
+/* En celular, los campos usan 16px para que iOS no haga zoom automático al
+   tocarlos (QA 4.7). A partir de md se mantiene el tamaño compacto original. */
+@media (max-width: 767px) {
+  input,
+  select,
+  textarea {
+    font-size: 16px;
+  }
+}
+
+/* En celular, cada columna del tablero ocupa casi todo el ancho y el scroll
+   horizontal hace "snap" de columna en columna (QA 4.4). */
+@media (max-width: 767px) {
+  .board-scroll {
+    scroll-snap-type: x proximity;
+  }
+  .board-scroll > * {
+    scroll-snap-align: start;
+  }
+}
+
+/* En la pantalla de login ocultamos por completo el teléfono de Zadarma.
+   El widget nativo se inyecta en <body> y persiste entre navegaciones SPA,
+   así que esto lo oculta visualmente sin tocar su lógica (los números no se
+   llaman desde /login). La clase la activa el Navbar según la ruta. */
+html.crm-hide-phone [data-crm-phone],
+html.crm-hide-phone [id*="zadarma"],
+html.crm-hide-phone [class*="zdrm"],
+html.crm-hide-phone [class*="zadarma"] {
+  display: none !important;
 }
 
 ::-webkit-scrollbar {

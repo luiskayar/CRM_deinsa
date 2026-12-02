@@ -1,16 +1,26 @@
-import { getApps, initializeApp } from "firebase/app";
-import { getFirestore } from "firebase/firestore";
+// ============================================================================
+//  DESACTIVADO — Migración a Supabase
+// ----------------------------------------------------------------------------
+//  Este cliente de Firestore (navegador) ya no se usa: la app accede a los
+//  datos solo a través de las rutas /api/* (servidor), que usan Supabase.
+//  Se conserva comentado por referencia durante la migración.
+// ============================================================================
 
-const firebaseConfig = {
-  apiKey: process.env.NEXT_PUBLIC_FIREBASE_API_KEY,
-  authDomain: process.env.NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN,
-  projectId: process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID,
-  storageBucket: process.env.NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET,
-  messagingSenderId: process.env.NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID,
-  appId: process.env.NEXT_PUBLIC_FIREBASE_APP_ID,
-  measurementId: process.env.NEXT_PUBLIC_FIREBASE_MEASUREMENT_ID,
-};
+// import { getApps, initializeApp } from "firebase/app";
+// import { getFirestore } from "firebase/firestore";
+//
+// const firebaseConfig = {
+//   apiKey: process.env.NEXT_PUBLIC_FIREBASE_API_KEY,
+//   authDomain: process.env.NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN,
+//   projectId: process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID,
+//   storageBucket: process.env.NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET,
+//   messagingSenderId: process.env.NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID,
+//   appId: process.env.NEXT_PUBLIC_FIREBASE_APP_ID,
+//   measurementId: process.env.NEXT_PUBLIC_FIREBASE_MEASUREMENT_ID,
+// };
+//
+// const app = getApps().length ? getApps()[0]! : initializeApp(firebaseConfig);
+//
+// export const db = getFirestore(app);
 
-const app = getApps().length ? getApps()[0]! : initializeApp(firebaseConfig);
-
-export const db = getFirestore(app);
+export {};

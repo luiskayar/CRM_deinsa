@@ -1,9 +1,11 @@
 import { getCardContacts } from "./contact";
+import { getStatusConfig } from "./constants";
 import { CardItem, Column, Comment, Contact } from "./types";
 
 export const EXPORT_HEADERS = [
   "Nombre",
   "Etapa",
+  "Estado",
   "Contacto",
   "Puesto",
   "Correo",
@@ -12,8 +14,10 @@ export const EXPORT_HEADERS = [
   "Comentarios",
 ];
 
-const CONTACT_NAME_INDEX = 2;
-const CONTACT_EMAIL_INDEX = 4;
+// El encabezado de la fecha se usa para darle formato de fecha en el Excel.
+const DATE_COLUMN_HEADER = "Fecha de creación";
+const CONTACT_NAME_INDEX = 3;
+const CONTACT_EMAIL_INDEX = 5;
 const COMMENTS_COLUMN_INDEX = EXPORT_HEADERS.length - 1;
 
 function formatExportDate(iso: string) {
@@ -31,9 +35,10 @@ function formatContactPhone(contact: Contact) {
 
 // 5.2.3: en el Excel, los contactos y las notas múltiples van en una sola
 // celda separados por ";" (el mismo formato que acepta la importación).
-// Un dato faltante de un contacto se escribe "null" para no perder la posición.
+// Las celdas sin dato quedan VACÍAS (QA 3.7), no con el texto "null". Las
+// posiciones de varios contactos se conservan con separadores aunque algún
+// valor intermedio esté vacío; la importación trata cada hueco como null.
 const EXCEL_SEPARATOR = "; ";
-const EXCEL_NULL = "null";
 
 // El ";" es el separador, así que dentro de un valor se cambia por ",".
 function sanitizeForExcel(value: string) {
@@ -41,16 +46,17 @@ function sanitizeForExcel(value: string) {
 }
 
 function formatContactsFieldForExcel(contacts: Contact[], pick: (contact: Contact) => string) {
-  // Sin contactos, la celda no se deja vacía: también se escribe "null".
-  if (contacts.length === 0) return EXCEL_NULL;
-  return contacts
-    .map((contact) => sanitizeForExcel(pick(contact) ?? "") || EXCEL_NULL)
-    .join(EXCEL_SEPARATOR);
+  if (contacts.length === 0) return "";
+  const values = contacts.map((contact) => sanitizeForExcel(pick(contact) ?? ""));
+  // Todos vacíos => celda vacía. Si hay al menos un valor, se conservan las
+  // posiciones (los huecos quedan entre separadores).
+  if (values.every((value) => !value)) return "";
+  return values.join(EXCEL_SEPARATOR);
 }
 
 function formatCommentsForExcel(comments: Comment[]) {
   const notes = comments.map((comment) => sanitizeForExcel(comment.text)).filter(Boolean);
-  return notes.length > 0 ? notes.join(EXCEL_SEPARATOR) : EXCEL_NULL;
+  return notes.length > 0 ? notes.join(EXCEL_SEPARATOR) : "";
 }
 
 // Une el mismo campo de todos los contactos de la tarjeta en una sola celda,
@@ -74,25 +80,30 @@ export function cardsToExportRows(
   cards: CardItem[],
   columns: Column[],
   format: "pdf" | "excel" = "pdf"
-): (string | number)[][] {
+): (string | number | Date)[][] {
   const stageLabel = new Map(columns.map((column) => [column.id, column.label]));
   return cards.map((card) => {
     const contacts = getCardContacts(card);
+    const statusLabel = getStatusConfig(card.status)?.label ?? null;
     if (format === "excel") {
       return [
         card.name,
         stageLabel.get(card.columnId) ?? card.columnId,
+        statusLabel ?? "",
         formatContactsFieldForExcel(contacts, (c) => c.name ?? ""),
         formatContactsFieldForExcel(contacts, (c) => c.role ?? ""),
         formatContactsFieldForExcel(contacts, (c) => c.email ?? ""),
         formatContactsFieldForExcel(contacts, formatContactPhone),
-        formatExportDate(card.createdAt),
+        // Fecha real (no texto): Excel la muestra con formato y la importación
+        // recupera la fecha/hora original con precisión completa.
+        new Date(card.createdAt),
         formatCommentsForExcel(card.comments),
       ];
     }
     return [
       card.name,
       stageLabel.get(card.columnId) ?? card.columnId,
+      statusLabel ?? "",
       formatContactsField(contacts, (c) => c.name ?? ""),
       formatContactsField(contacts, (c) => c.role ?? ""),
       formatContactsField(contacts, (c) => c.email ?? ""),
@@ -122,7 +133,7 @@ export async function exportRowsToPdf({
 }: {
   title: string;
   headers: string[];
-  rows: (string | number)[][];
+  rows: (string | number | Date)[][];
   filename: string;
 }) {
   const [{ jsPDF }, { default: autoTable }] = await Promise.all([
@@ -140,7 +151,7 @@ export async function exportRowsToPdf({
   autoTable(doc, {
     startY: 28,
     head: [headers],
-    body: rows,
+    body: rows as (string | number)[][],
     styles: { fontSize: 8, cellPadding: 3, overflow: "linebreak", valign: "top" },
     headStyles: { fillColor: [38, 38, 38], textColor: 255 },
     alternateRowStyles: { fillColor: [245, 245, 245] },
@@ -164,7 +175,7 @@ export async function exportSheetsToExcel({
   sheets,
   filename,
 }: {
-  sheets: { name: string; headers: string[]; rows: (string | number)[][] }[];
+  sheets: { name: string; headers: string[]; rows: (string | number | Date)[][] }[];
   filename: string;
 }) {
   const { default: ExcelJS } = await import("exceljs");
@@ -183,6 +194,12 @@ export async function exportSheetsToExcel({
     worksheet.columns.forEach((column) => {
       column.alignment = { wrapText: true, vertical: "top" };
     });
+    // Formato de fecha para la columna "Fecha de creación" (se guarda como
+    // valor de fecha, no texto, para que la importación recupere la original).
+    const dateCol = sheet.headers.indexOf(DATE_COLUMN_HEADER);
+    if (dateCol >= 0) {
+      worksheet.getColumn(dateCol + 1).numFmt = "dd/mm/yyyy hh:mm";
+    }
   }
 
   const buffer = await workbook.xlsx.writeBuffer();

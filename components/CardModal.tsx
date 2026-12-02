@@ -1,11 +1,10 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { CardItem, Comment, Contact, NegotiationStatus } from "@/lib/types";
 import { COUNTRY_CODES, STATUS_CONFIG } from "@/lib/constants";
 import { getCardContacts } from "@/lib/contact";
-
-const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+import { validateEmail, validatePhone } from "@/lib/validation/board";
 
 function formatDateTime(iso: string) {
   return new Date(iso).toLocaleString("es", {
@@ -21,6 +20,7 @@ export function CardModal({
   card,
   itemLabel,
   itemOfPhrase,
+  deletePhrase,
   onClose,
   onSave,
   onDelete,
@@ -29,6 +29,8 @@ export function CardModal({
   card: CardItem;
   itemLabel: string;
   itemOfPhrase: string;
+  /** Frase con artículo correcto, p. ej. "esta negociación" / "este aliado". */
+  deletePhrase: string;
   onClose: () => void;
   onSave: (
     cardId: string,
@@ -44,18 +46,22 @@ export function CardModal({
   readonly?: boolean;
 }) {
   const [name, setName] = useState(card.name);
+  const [nameError, setNameError] = useState<string | null>(null);
   const [comments, setComments] = useState<Comment[]>(card.comments);
   const [draftComments, setDraftComments] = useState<string[]>([]);
   const [commentText, setCommentText] = useState("");
   const [confirmingDelete, setConfirmingDelete] = useState(false);
+  // Confirmaciones nuevas (QA 5.2 borrar contacto, 5.3 cerrar con cambios).
+  const [confirmingDeleteContact, setConfirmingDeleteContact] = useState<number | null>(null);
+  const [confirmingClose, setConfirmingClose] = useState(false);
 
   const [status, setStatus] = useState<NegotiationStatus | null>(card.status ?? null);
 
-  async function handleStatusChange(e: React.ChangeEvent<HTMLSelectElement>) {
+  // Guardado unificado (QA 5.1): el estado NO se guarda al instante, se incluye
+  // en el borrador y se persiste todo junto al pulsar "Guardar".
+  function handleStatusChange(e: React.ChangeEvent<HTMLSelectElement>) {
     const value = e.target.value as NegotiationStatus | "";
-    const newStatus = value === "" ? null : value;
-    setStatus(newStatus);
-    await onSave(card.id, { status: newStatus });
+    setStatus(value === "" ? null : value);
   }
 
   const initialContacts = getCardContacts(card);
@@ -121,18 +127,24 @@ export function CardModal({
       setContactError("El nombre es obligatorio.");
       return;
     }
-    const trimmedEmail = contactEmail.trim();
-    if (trimmedEmail && !EMAIL_PATTERN.test(trimmedEmail)) {
-      setContactError("El correo electrónico no tiene un formato válido.");
+    // Mismas reglas que el servidor (fuente de verdad), para feedback inmediato.
+    const emailCheck = validateEmail(contactEmail);
+    if (!emailCheck.ok) {
+      setContactError(emailCheck.error);
+      return;
+    }
+    const phoneCheck = validatePhone(contactPhone);
+    if (!phoneCheck.ok) {
+      setContactError(phoneCheck.error);
       return;
     }
 
     const newContact: Contact = {
       name: trimmedName,
-      role: contactRole.trim(),
-      email: trimmedEmail,
+      role: contactRole.trim() || null,
+      email: emailCheck.value,
       countryCode: contactCountryCode,
-      phone: contactPhone.trim(),
+      phone: phoneCheck.value,
     };
 
     const updatedContacts =
@@ -140,16 +152,16 @@ export function CardModal({
         ? [...contacts, newContact]
         : contacts.map((c, i) => (i === editingIndex ? newContact : c));
 
+    // Solo borrador local; se persiste al pulsar "Guardar" (QA 5.1).
     setContactError(null);
-    await onSave(card.id, { contacts: updatedContacts });
     setContacts(updatedContacts);
     setEditingIndex(null);
   }
 
-  async function handleDeleteContact(index: number) {
+  function handleDeleteContact(index: number) {
     const updatedContacts = contacts.filter((_, i) => i !== index);
-    await onSave(card.id, { contacts: updatedContacts });
     setContacts(updatedContacts);
+    setConfirmingDeleteContact(null);
     if (editingIndex === index) {
       resetContactForm();
       setEditingIndex(null);
@@ -179,11 +191,13 @@ export function CardModal({
           placeholder="Correo electrónico"
           className="rounded-md border border-neutral-700 bg-neutral-950 px-2 py-1.5 text-sm text-neutral-100 outline-none focus:border-deinsa-orange"
         />
-        <div className="flex gap-2">
+        {/* Celular: país y teléfono en filas separadas para evitar el
+            desbordamiento horizontal (QA 4.6.2). */}
+        <div className="flex flex-col gap-2 sm:flex-row">
           <select
             value={contactCountryIso}
             onChange={handleContactCountryChange}
-            className="w-36 min-w-0 shrink-0 rounded-md border border-neutral-700 bg-neutral-950 px-2 py-1.5 text-sm text-neutral-100 outline-none focus:border-deinsa-orange"
+            className="w-full min-w-0 rounded-md border border-neutral-700 bg-neutral-950 px-2 py-1.5 text-sm text-neutral-100 outline-none focus:border-deinsa-orange sm:w-36 sm:shrink-0"
           >
             {COUNTRY_CODES.map((c) => (
               <option key={c.iso} value={c.iso}>
@@ -195,7 +209,7 @@ export function CardModal({
             value={contactPhone}
             onChange={(e) => setContactPhone(e.target.value)}
             placeholder="Teléfono"
-            className="flex-1 rounded-md border border-neutral-700 bg-neutral-950 px-2 py-1.5 text-sm text-neutral-100 outline-none focus:border-deinsa-orange"
+            className="w-full min-w-0 flex-1 rounded-md border border-neutral-700 bg-neutral-950 px-2 py-1.5 text-sm text-neutral-100 outline-none focus:border-deinsa-orange"
           />
         </div>
         {contactError && <p className="text-xs text-red-400">{contactError}</p>}
@@ -233,10 +247,19 @@ export function CardModal({
   }
 
   function handleSave() {
-    onSave(card.id, { 
-      name: name.trim() || card.name, 
-      comments: comments, 
-      newComments: draftComments 
+    // Nombre vacío: se muestra el error, no se cierra en silencio (QA 5.4).
+    const trimmed = name.trim();
+    if (!trimmed) {
+      setNameError("El nombre es obligatorio.");
+      return;
+    }
+    // Guardado unificado (QA 5.1): nombre, estado, contactos y comentarios juntos.
+    onSave(card.id, {
+      name: trimmed,
+      status,
+      contacts,
+      comments,
+      newComments: draftComments,
     });
     onClose();
   }
@@ -246,32 +269,74 @@ export function CardModal({
     onClose();
   }
 
+  // ¿Hay cambios sin guardar? (QA 5.3)
+  const dirty =
+    !readonly &&
+    (name.trim() !== card.name ||
+      (status ?? null) !== (card.status ?? null) ||
+      draftComments.length > 0 ||
+      JSON.stringify(comments) !== JSON.stringify(card.comments) ||
+      JSON.stringify(contacts) !== JSON.stringify(initialContacts));
+
+  // Cierre desde la X, clic afuera o Escape: si hay cambios, pide confirmación.
+  function requestClose() {
+    if (dirty) setConfirmingClose(true);
+    else onClose();
+  }
+
+  // Escape cierra el modal (o cancela el sub-diálogo abierto). QA 5.3.
+  useEffect(() => {
+    function onKey(e: KeyboardEvent) {
+      if (e.key !== "Escape") return;
+      if (confirmingClose) return setConfirmingClose(false);
+      if (confirmingDelete) return setConfirmingDelete(false);
+      if (confirmingDeleteContact !== null) return setConfirmingDeleteContact(null);
+      if (dirty) setConfirmingClose(true);
+      else onClose();
+    }
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [confirmingClose, confirmingDelete, confirmingDeleteContact, dirty, onClose]);
+
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
-      onClick={onClose}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-0 sm:p-4"
+      onClick={requestClose}
     >
+      {/* Celular: pantalla completa con un solo scroll vertical (QA 4.6).
+          Escritorio (sm+): tarjeta centrada con encabezado/pie fijos. */}
       <div
         onClick={(e) => e.stopPropagation()}
-        className="flex max-h-[85vh] w-full max-w-lg flex-col rounded-xl border border-neutral-800 bg-neutral-950 shadow-xl"
+        className="flex h-full w-full max-w-full flex-col overflow-y-auto rounded-none border border-neutral-800 bg-neutral-950 shadow-xl sm:h-auto sm:max-h-[85vh] sm:max-w-lg sm:overflow-hidden sm:rounded-xl"
       >
-        <div className="flex items-start justify-between border-b border-neutral-800 px-5 py-4">
-          <div className="flex-1">
+        <div className="flex shrink-0 items-start justify-between border-b border-neutral-800 px-5 py-4">
+          <div className="min-w-0 flex-1">
             <label className="mb-1 block text-xs uppercase tracking-wide text-neutral-500">
               Nombre {itemOfPhrase} {itemLabel}
             </label>
             
             {/* 🔥 Si es readonly solo muestra el texto, de lo contrario muestra el input */}
             {readonly ? (
-              <div className="w-full px-2 py-1.5 text-base font-medium text-neutral-100">
+              <div className="w-full break-words px-2 py-1.5 text-base font-medium text-neutral-100">
                 {name}
               </div>
             ) : (
-              <input
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                className="w-full rounded-md border border-neutral-700 bg-neutral-900 px-2 py-1.5 text-base font-medium text-neutral-100 outline-none focus:border-deinsa-orange"
-              />
+              <>
+                <input
+                  value={name}
+                  onChange={(e) => {
+                    setName(e.target.value);
+                    if (nameError) setNameError(null);
+                  }}
+                  aria-invalid={Boolean(nameError)}
+                  className={`w-full rounded-md border bg-neutral-900 px-2 py-1.5 text-base font-medium text-neutral-100 outline-none ${
+                    nameError
+                      ? "border-red-500 focus:border-red-500"
+                      : "border-neutral-700 focus:border-deinsa-orange"
+                  }`}
+                />
+                {nameError && <p className="mt-1 text-xs text-red-400">{nameError}</p>}
+              </>
             )}
 
             <p className="mt-1.5 text-xs text-neutral-500">
@@ -297,7 +362,7 @@ export function CardModal({
             </div>
           </div>
           <button
-            onClick={onClose}
+            onClick={requestClose}
             className="ml-4 text-neutral-500 hover:text-neutral-200"
             aria-label="Cerrar"
           >
@@ -305,7 +370,7 @@ export function CardModal({
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto px-5 py-4">
+        <div className="px-5 py-4 sm:flex-1 sm:overflow-y-auto">
           <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-neutral-500">
             Contactos
           </h3>
@@ -313,18 +378,42 @@ export function CardModal({
             {contacts.map((c, index) =>
               editingIndex === index ? (
                 <div key={index}>{renderContactForm()}</div>
+              ) : confirmingDeleteContact === index ? (
+                // Confirmación antes de borrar un contacto (QA 5.2).
+                <div
+                  key={index}
+                  className="flex items-center justify-between gap-3 rounded-md border border-red-900 bg-red-950/30 px-3 py-2"
+                >
+                  <span className="min-w-0 break-words text-xs text-neutral-300">
+                    ¿Eliminar a {c.name ?? "este contacto"}? No se puede recuperar.
+                  </span>
+                  <div className="flex shrink-0 gap-2">
+                    <button
+                      onClick={() => setConfirmingDeleteContact(null)}
+                      className="rounded-md border border-neutral-700 px-2 py-1 text-xs text-neutral-400 hover:text-neutral-200"
+                    >
+                      Cancelar
+                    </button>
+                    <button
+                      onClick={() => handleDeleteContact(index)}
+                      className="rounded-md bg-red-600 px-2 py-1 text-xs font-semibold text-neutral-50 hover:bg-red-700"
+                    >
+                      Eliminar
+                    </button>
+                  </div>
+                </div>
               ) : (
                 <div
                   key={index}
                   className="flex items-start justify-between gap-3 rounded-md border border-neutral-800 bg-neutral-900 px-3 py-2"
                 >
-                  <div>
-                    <p className="text-sm text-neutral-200">
+                  <div className="min-w-0">
+                    <p className="break-words text-sm text-neutral-200">
                       {c.name ?? "Sin nombre"}
                       {c.role && <span className="text-neutral-500"> — {c.role}</span>}
                     </p>
-                    <p className="mt-1 text-xs text-neutral-500">{c.email || "Sin correo"}</p>
-                    <p className="text-xs text-neutral-500">
+                    <p className="mt-1 break-words text-xs text-neutral-500">{c.email || "Sin correo"}</p>
+                    <p className="break-words text-xs text-neutral-500">
                       {c.countryCode} {c.phone || "Sin teléfono"}
                     </p>
                   </div>
@@ -354,7 +443,7 @@ export function CardModal({
                         Editar
                       </button>
                       <button
-                        onClick={() => handleDeleteContact(index)}
+                        onClick={() => setConfirmingDeleteContact(index)}
                         className="text-neutral-500 hover:text-red-400"
                         aria-label="Eliminar contacto"
                         title="Eliminar contacto"
@@ -393,8 +482,8 @@ export function CardModal({
                 key={comment.id}
                 className="flex items-start justify-between gap-3 rounded-md border border-neutral-800 bg-neutral-900 px-3 py-2"
               >
-                <div>
-                  <p className="text-sm text-neutral-200">{comment.text}</p>
+                <div className="min-w-0">
+                  <p className="break-words text-sm text-neutral-200">{comment.text}</p>
                   <p className="mt-1 text-xs text-neutral-500">
                     {formatDateTime(comment.createdAt)}
                   </p>
@@ -418,8 +507,8 @@ export function CardModal({
                 key={`draft-${i}`}
                 className="flex items-start justify-between gap-3 rounded-md border border-deinsa-orange/40 bg-deinsa-orange/5 px-3 py-2"
               >
-                <div>
-                  <p className="text-sm text-neutral-200">{text}</p>
+                <div className="min-w-0">
+                  <p className="break-words text-sm text-neutral-200">{text}</p>
                   <p className="mt-1 text-xs text-deinsa-orange">Sin guardar</p>
                 </div>
                 <button
@@ -440,7 +529,7 @@ export function CardModal({
 
         {/* 🔥 Footer condicional: Si es readonly solo muestra el botón de Cerrar, sino muestra todos los controles */}
         {readonly ? (
-          <div className="flex justify-end border-t border-neutral-800 px-5 py-4">
+          <div className="flex shrink-0 justify-end border-t border-neutral-800 px-5 py-4">
             <button
               onClick={onClose}
               className="rounded-md border border-neutral-700 px-4 py-1.5 text-sm font-medium text-neutral-300 hover:bg-neutral-800 hover:text-white transition"
@@ -449,7 +538,7 @@ export function CardModal({
             </button>
           </div>
         ) : (
-          <div className="border-t border-neutral-800 px-5 py-4">
+          <div className="shrink-0 border-t border-neutral-800 px-5 py-4">
             <label className="mb-1.5 block text-xs uppercase tracking-wide text-neutral-500">
               Agregar comentario
             </label>
@@ -460,23 +549,24 @@ export function CardModal({
               placeholder="Escribe un comentario..."
               className="w-full resize-none rounded-md border border-neutral-700 bg-neutral-900 px-2 py-1.5 text-sm text-neutral-100 outline-none focus:border-deinsa-orange"
             />
-            <div className="mt-2 flex justify-between">
+            {/* Celular: botones apilados a ancho completo (QA 4.6.3). */}
+            <div className="mt-2 flex flex-col gap-2 sm:flex-row sm:justify-between">
               <button
                 onClick={addDraftComment}
-                className="rounded-md border border-neutral-700 px-3 py-1.5 text-xs text-neutral-300 hover:border-deinsa-orange hover:text-deinsa-orange"
+                className="flex min-h-[44px] w-full items-center justify-center rounded-md border border-neutral-700 px-3 text-xs text-neutral-300 hover:border-deinsa-orange hover:text-deinsa-orange sm:min-h-0 sm:w-auto sm:py-1.5"
               >
                 Agregar comentario
               </button>
-              <div className="flex gap-2">
+              <div className="flex flex-col gap-2 sm:flex-row">
                 <button
                   onClick={onClose}
-                  className="rounded-md border border-neutral-700 px-3 py-1.5 text-xs text-neutral-400 hover:text-neutral-200"
+                  className="flex min-h-[44px] w-full items-center justify-center rounded-md border border-neutral-700 px-3 text-xs text-neutral-400 hover:text-neutral-200 sm:min-h-0 sm:w-auto sm:py-1.5"
                 >
                   Cerrar sin guardar
                 </button>
                 <button
                   onClick={handleSave}
-                  className="rounded-md bg-deinsa-orange px-4 py-1.5 text-xs font-semibold text-neutral-950 hover:bg-deinsa-orange-dark hover:text-neutral-100"
+                  className="flex min-h-[44px] w-full items-center justify-center rounded-md bg-deinsa-orange px-4 text-xs font-semibold text-neutral-950 hover:bg-deinsa-orange-dark hover:text-neutral-100 sm:min-h-0 sm:w-auto sm:py-1.5"
                 >
                   Guardar
                 </button>
@@ -487,7 +577,7 @@ export function CardModal({
               {confirmingDelete ? (
                 <div className="flex w-full items-center justify-between">
                   <span className="text-xs text-neutral-400">
-                    ¿Eliminar esta {itemLabel} permanentemente?
+                    ¿Eliminar {deletePhrase} permanentemente?
                   </span>
                   <div className="flex gap-2">
                     <button
@@ -516,6 +606,44 @@ export function CardModal({
           </div>
         )}
       </div>
+
+      {/* Aviso de cambios sin guardar al cerrar con X / afuera / Escape (QA 5.3). */}
+      {confirmingClose && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/70 p-4"
+          onClick={(e) => {
+            e.stopPropagation();
+            setConfirmingClose(false);
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-lg border border-neutral-800 bg-neutral-900 p-5 shadow-2xl"
+          >
+            <h3 className="text-sm font-semibold text-neutral-100">Cambios sin guardar</h3>
+            <p className="mt-2 text-sm text-neutral-400">
+              Tienes cambios sin guardar. ¿Cerrar y descartarlos?
+            </p>
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                onClick={() => setConfirmingClose(false)}
+                className="rounded-md border border-neutral-700 px-3 py-1.5 text-xs text-neutral-300 hover:text-neutral-100"
+              >
+                Seguir editando
+              </button>
+              <button
+                onClick={() => {
+                  setConfirmingClose(false);
+                  onClose();
+                }}
+                className="rounded-md bg-red-600 px-3 py-1.5 text-xs font-semibold text-neutral-50 hover:bg-red-700"
+              >
+                Cerrar sin guardar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

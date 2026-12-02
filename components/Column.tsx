@@ -5,6 +5,7 @@ import { useDroppable } from "@dnd-kit/core";
 import { CardItem, Column as ColumnType } from "@/lib/types";
 import { COLUMN_ACCENT, COLUMN_ACCENT_CLASSES } from "@/lib/constants";
 import { Card } from "./Card";
+import { CardErrorBoundary } from "./CardErrorBoundary";
 
 export function Column({
   column,
@@ -30,15 +31,16 @@ export function Column({
 
   function submit() {
     const trimmed = name.trim();
-    if (trimmed) {
-      onAddCard(trimmed);
-    }
+    // Nombre vacío: no se cierra el formulario en silencio (QA 5.4); se mantiene
+    // abierto para que el usuario escriba un nombre.
+    if (!trimmed) return;
+    onAddCard(trimmed);
     setName("");
     setAdding(false);
   }
 
   return (
-    <div className="flex w-72 shrink-0 flex-col overflow-hidden rounded-xl border border-neutral-800 bg-neutral-900">
+    <div className="flex w-[85vw] max-w-[22rem] shrink-0 flex-col overflow-hidden rounded-xl border border-neutral-800 bg-neutral-900 sm:w-72">
       <div className={`h-1 w-full ${accent.bar}`} />
       <div className="flex items-center justify-between border-b border-neutral-800 px-3 py-2.5">
         <h2 className="text-sm font-semibold text-neutral-200">
@@ -58,7 +60,9 @@ export function Column({
         }`}
       >
         {cards.map((card) => (
-          <Card key={card.id} card={card} onClick={() => onCardClick(card.id)} />
+          <CardErrorBoundary key={card.id} cardName={card.name}>
+            <Card card={card} onClick={() => onCardClick(card.id)} />
+          </CardErrorBoundary>
         ))}
       </div>
 
@@ -102,7 +106,7 @@ export function Column({
           ) : (
             <button
               onClick={() => setAdding(true)}
-              className="w-full rounded-md border border-dashed border-neutral-700 py-1.5 text-xs text-neutral-400 hover:border-deinsa-orange hover:text-deinsa-orange"
+              className="min-h-[44px] w-full rounded-md border border-dashed border-neutral-700 py-1.5 text-xs text-neutral-400 hover:border-deinsa-orange hover:text-deinsa-orange sm:min-h-0"
             >
               + {newItemLabel}
             </button>

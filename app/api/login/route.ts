@@ -1,56 +1,60 @@
 import { NextResponse } from "next/server";
 import { cookies } from "next/headers";
-import { adminDb } from "@/lib/firebase-admin"; 
+import { supabaseAdmin } from "@/lib/supabase-admin";
 import { SignJWT } from "jose";
 import bcrypt from "bcryptjs";
 
 export async function POST(req: Request) {
   try {
-    let ip = req.headers.get("x-real-ip") || req.headers.get("x-forwarded-for")?.split(',')[0].trim() || "127.0.0.1";
+    const ip = req.headers.get("x-real-ip") || req.headers.get("x-forwarded-for")?.split(',')[0].trim() || "127.0.0.1";
     const dispositivo = req.headers.get("user-agent") || "Navegador_Desconocido";
     const huellaDigital = `${ip}-${dispositivo}`.replace(/[^a-zA-Z0-9.:]/g, "_");
-    
-    const ipRef = adminDb.collection("intentos_login").doc(huellaDigital);
-    const ipDoc = await ipRef.get();
-    
-    let intentos = ipDoc.data()?.intentos || 0;
-    let bloqueadoHasta = ipDoc.data()?.bloqueadoHasta || 0;
 
-    if (bloqueadoHasta && Date.now() < bloqueadoHasta) {
+    // Estado de bloqueo por huella ip-dispositivo (tabla intentos_login).
+    const { data: intentoRow } = await supabaseAdmin
+      .from("intentos_login")
+      .select("intentos, bloqueado_hasta")
+      .eq("id", huellaDigital)
+      .maybeSingle();
+
+    let intentos = intentoRow?.intentos || 0;
+    const bloqueadoHasta = intentoRow?.bloqueado_hasta || 0;
+
+    if (bloqueadoHasta && Date.now() < Number(bloqueadoHasta)) {
       return NextResponse.json({ error: "Demasiados intentos fallidos. Bloqueado por 15 minutos." }, { status: 429 });
     }
 
     const { usuario, password } = await req.json();
 
     let usuarioValido = false;
-    let rol = "visualizador"; 
+    let rol = "visualizador";
 
-    // 1. PRIMERO BUSCAMOS EN FIREBASE
-    const userDocRef = adminDb.collection("usuarios").where("usuario", "==", usuario);
-    const userSnapshot = await userDocRef.get();
-    
-    if (!userSnapshot.empty) {
-      const userData = userSnapshot.docs[0].data();
+    // 1. PRIMERO BUSCAMOS EN SUPABASE
+    const { data: userData } = await supabaseAdmin
+      .from("usuarios")
+      .select("usuario, password, rol")
+      .eq("usuario", usuario)
+      .maybeSingle();
+
+    if (userData) {
       const match = await bcrypt.compare(password, userData.password);
-      
+
       if (match) {
         usuarioValido = true;
         rol = userData.rol;
       }
-    } 
-    // 🔥 2. EL CAMBIO ESTÁ AQUÍ: La cuenta maestra ahora es "administrador"
-    else if (usuario === process.env.CRM_USUARIO && password === process.env.CRM_PASSWORD) {
-      usuarioValido = true;
-      rol = "administrador";
     }
 
-    // 3. SI ALGUNA FUE CORRECTA
+    // 2. SI LA CREDENCIAL ERA CORRECTA (ya no hay cuenta maestra quemada:
+    //    todo acceso se valida contra la tabla `usuarios`).
     if (usuarioValido) {
-      if (ipDoc.exists) await ipRef.delete();
-      
+      if (intentoRow) {
+        await supabaseAdmin.from("intentos_login").delete().eq("id", huellaDigital);
+      }
+
       const secretString = process.env.JWT_SECRET || process.env.CRM_PASSWORD || "tu_secreto_seguro";
       const secret = new TextEncoder().encode(secretString);
-      
+
       const token = await new SignJWT({ usuario, rol })
         .setProtectedHeader({ alg: 'HS256' })
         .setExpirationTime('12h')
@@ -64,7 +68,7 @@ export async function POST(req: Request) {
         path: "/",
       });
 
-      await adminDb.collection("logs_auditoria").add({
+      await supabaseAdmin.from("logs_auditoria").insert({
         evento: "LOGIN_EXITOSO",
         fecha: new Date().toISOString(),
         ip: ip,
@@ -77,10 +81,12 @@ export async function POST(req: Request) {
     }
 
     intentos += 1;
-    let nuevoBloqueo = intentos >= 5 ? Date.now() + 900000 : 0;
-    await ipRef.set({ intentos, bloqueadoHasta: nuevoBloqueo });
+    const nuevoBloqueo = intentos >= 5 ? Date.now() + 900000 : 0;
+    await supabaseAdmin
+      .from("intentos_login")
+      .upsert({ id: huellaDigital, intentos, bloqueado_hasta: nuevoBloqueo });
 
-    await adminDb.collection("logs_auditoria").add({
+    await supabaseAdmin.from("logs_auditoria").insert({
       evento: "INTENTO_FALLIDO",
       fecha: new Date().toISOString(),
       ip: ip,
@@ -93,6 +99,7 @@ export async function POST(req: Request) {
       { status: intentos >= 5 ? 429 : 401 }
     );
   } catch (error) {
+    console.error("Error POST /api/login:", error);
     return NextResponse.json({ error: "Error en el servidor" }, { status: 500 });
   }
 }

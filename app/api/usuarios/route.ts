@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { adminDb } from "@/lib/firebase-admin";
+import { supabaseAdmin } from "@/lib/supabase-admin";
 import { jwtVerify } from "jose";
 import { cookies } from "next/headers";
 import bcrypt from "bcryptjs";
@@ -13,13 +13,13 @@ async function getSession() {
     const secretString = process.env.JWT_SECRET || process.env.CRM_PASSWORD || "tu_secreto_seguro";
     const secret = new TextEncoder().encode(secretString);
     const { payload } = await jwtVerify(token, secret);
-    return payload; 
+    return payload;
   } catch {
     return null;
   }
 }
 
-// 🔥 CAMBIO: Ahora SOLO el "administrador" puede gestionar la base de usuarios
+// 🔥 Solo el "administrador" puede gestionar la base de usuarios
 const puedeAdministrar = (rol: string) => rol === "administrador";
 
 export async function POST(req: Request) {
@@ -31,21 +31,33 @@ export async function POST(req: Request) {
 
     const { nuevoUsuario, password, rol } = await req.json();
 
-    const existe = await adminDb.collection("usuarios").where("usuario", "==", nuevoUsuario).get();
-    if (!existe.empty) return NextResponse.json({ error: "El usuario ya existe" }, { status: 400 });
+    const { data: existe } = await supabaseAdmin
+      .from("usuarios")
+      .select("id")
+      .eq("usuario", nuevoUsuario)
+      .maybeSingle();
+    if (existe) return NextResponse.json({ error: "El usuario ya existe" }, { status: 400 });
 
     const hashedPassword = await bcrypt.hash(password, 10);
 
-    await adminDb.collection("usuarios").add({
+    const { error } = await supabaseAdmin.from("usuarios").insert({
       usuario: nuevoUsuario,
-      password: hashedPassword, 
+      password: hashedPassword,
       rol: rol,
-      creadoPor: session.usuario, 
-      fechaCreacion: new Date().toISOString()
+      creado_por: session.usuario,
+      fecha_creacion: new Date().toISOString(),
     });
+    if (error) {
+      // Violación de unicidad por carrera entre la comprobación y el insert.
+      if (error.code === "23505") {
+        return NextResponse.json({ error: "El usuario ya existe" }, { status: 400 });
+      }
+      throw error;
+    }
 
     return NextResponse.json({ success: true });
   } catch (error) {
+    console.error("Error POST /api/usuarios:", error);
     return NextResponse.json({ error: "Error en el servidor" }, { status: 500 });
   }
 }
@@ -57,12 +69,24 @@ export async function GET() {
       return NextResponse.json({ error: "No autorizado" }, { status: 403 });
     }
 
-    const snapshot = await adminDb.collection("usuarios").get();
-    const usuarios = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
-    usuarios.sort((a: any, b: any) => new Date(b.fechaCreacion).getTime() - new Date(a.fechaCreacion).getTime());
-    
+    // No se devuelve el hash de contraseña al cliente.
+    const { data, error } = await supabaseAdmin
+      .from("usuarios")
+      .select("id, usuario, rol, creado_por, fecha_creacion")
+      .order("fecha_creacion", { ascending: false });
+    if (error) throw error;
+
+    const usuarios = (data ?? []).map((u) => ({
+      id: u.id,
+      usuario: u.usuario,
+      rol: u.rol,
+      creadoPor: u.creado_por,
+      fechaCreacion: u.fecha_creacion,
+    }));
+
     return NextResponse.json(usuarios);
   } catch (error) {
+    console.error("Error GET /api/usuarios:", error);
     return NextResponse.json({ error: "Error al obtener usuarios" }, { status: 500 });
   }
 }
@@ -74,18 +98,25 @@ export async function PUT(req: Request) {
 
     const { id, usuario, password, rol } = await req.json();
 
-    const query = await adminDb.collection("usuarios").where("usuario", "==", usuario).get();
-    const conflict = query.docs.find(doc => doc.id !== id);
+    // El nombre no puede chocar con el de OTRO usuario (distinto id).
+    const { data: conflict } = await supabaseAdmin
+      .from("usuarios")
+      .select("id")
+      .eq("usuario", usuario)
+      .neq("id", id)
+      .maybeSingle();
     if (conflict) return NextResponse.json({ error: "El nombre de usuario ya está en uso" }, { status: 400 });
 
-    const updates: any = { usuario, rol };
+    const updates: Record<string, unknown> = { usuario, rol };
     if (password && password.trim() !== "") {
       updates.password = await bcrypt.hash(password, 10);
     }
 
-    await adminDb.collection("usuarios").doc(id).update(updates);
+    const { error } = await supabaseAdmin.from("usuarios").update(updates).eq("id", id);
+    if (error) throw error;
     return NextResponse.json({ success: true });
   } catch (error) {
+    console.error("Error PUT /api/usuarios:", error);
     return NextResponse.json({ error: "Error al actualizar" }, { status: 500 });
   }
 }
@@ -96,10 +127,12 @@ export async function DELETE(req: Request) {
     if (!session || !puedeAdministrar(session.rol as string)) return NextResponse.json({ error: "No autorizado" }, { status: 403 });
 
     const { id } = await req.json();
-    await adminDb.collection("usuarios").doc(id).delete();
-    
+    const { error } = await supabaseAdmin.from("usuarios").delete().eq("id", id);
+    if (error) throw error;
+
     return NextResponse.json({ success: true });
   } catch (error) {
+    console.error("Error DELETE /api/usuarios:", error);
     return NextResponse.json({ error: "Error al eliminar" }, { status: 500 });
   }
 }

@@ -16,7 +16,7 @@ export function SearchBar({
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder ?? "Buscar..."}
         aria-label="Buscar"
-        className="w-full rounded-md border border-neutral-700 bg-neutral-900 px-3 py-1.5 pr-8 text-sm text-neutral-100 outline-none focus:border-deinsa-orange"
+        className="min-h-[44px] w-full rounded-md border border-neutral-700 bg-neutral-900 px-3 py-1.5 pr-8 text-sm text-neutral-100 outline-none focus:border-deinsa-orange sm:min-h-0"
       />
       {value && (
         <button

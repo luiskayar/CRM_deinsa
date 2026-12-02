@@ -1,7 +1,9 @@
 import { redirect } from "next/navigation";
-import { DEFAULT_PIPELINE } from "@/lib/constants";
+import { getFirstPipelineId } from "@/lib/server/pipelines";
 
 // Ruta anterior a los pipelines (5.2.2): se conserva para enlaces guardados.
-export default function NegociacionesPage() {
-  redirect(`/${DEFAULT_PIPELINE.id}/negociaciones`);
+// Redirige al primer pipeline de la base de datos.
+export default async function NegociacionesPage() {
+  const pipelineId = await getFirstPipelineId();
+  redirect(pipelineId ? `/${pipelineId}/negociaciones` : "/login");
 }

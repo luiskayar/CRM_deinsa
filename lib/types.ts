@@ -34,8 +34,14 @@ export type CardItem = {
   contact?: Contact | null;
   contacts?: Contact[];
   status?: NegotiationStatus;
-  /** Ausente en tarjetas creadas antes de los pipelines (5.2.2): se leen como DEFAULT_PIPELINE. */
+  /** Id del pipeline al que pertenece la tarjeta (tabla crm_pipelines). */
   pipelineId?: string;
+  /**
+   * Marca de la última modificación (ISO). Control de concurrencia optimista:
+   * el cliente la reenvía al guardar y, si no coincide con la de la BD, el
+   * servidor responde 409. Puede faltar en tarjetas anteriores a la migración.
+   */
+  updatedAt?: string;
 };
 
 export type Column = {

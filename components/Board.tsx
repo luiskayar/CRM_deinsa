@@ -4,12 +4,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   DndContext,
   DragEndEvent,
-  PointerSensor,
+  MouseSensor,
+  TouchSensor,
   useSensor,
   useSensors,
 } from "@dnd-kit/core";
 import {
   BOARD_COLUMNS,
+  BOARD_ITEM_DELETE_PHRASE,
   BOARD_ITEM_LABEL,
   BOARD_ITEM_NEW_LABEL,
   BOARD_ITEM_OF_PHRASE,
@@ -41,6 +43,8 @@ export function Board({ boardType, pipeline, rolUsuario = "visualizador" }: { bo
     cards,
     loading,
     error,
+    conflict,
+    dismissConflict,
     moveCard,
     addCard,
     updateCard,
@@ -133,6 +137,18 @@ export function Board({ boardType, pipeline, rolUsuario = "visualizador" }: { bo
   const [importResult, setImportResult] = useState<ImportSheetOutcome[] | null>(null);
   const importInputRef = useRef<HTMLInputElement>(null);
 
+  // Menú "Más acciones" (solo en celular, QA 4.3).
+  const [actionsOpen, setActionsOpen] = useState(false);
+  const actionsRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!actionsOpen) return;
+    function handleClick(e: MouseEvent) {
+      if (!actionsRef.current?.contains(e.target as Node)) setActionsOpen(false);
+    }
+    document.addEventListener("mousedown", handleClick);
+    return () => document.removeEventListener("mousedown", handleClick);
+  }, [actionsOpen]);
+
   async function handleImportFile(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     e.target.value = "";
@@ -141,11 +157,8 @@ export function Board({ boardType, pipeline, rolUsuario = "visualizador" }: { bo
     setImportError(null);
     setImporting(true);
     try {
-      const existingCardsByBoard = {
-        [boardType]: cards,
-      } as Record<BoardType, CardItem[]>;
-      
-      const outcomes = await importWorkbookFile(file, existingCardsByBoard, boardType, pipeline.id);
+      // Los duplicados se detectan en el servidor contra la base completa.
+      const outcomes = await importWorkbookFile(file, boardType, pipeline.id);
       setImportResult(outcomes);
     } catch (err) {
       console.error(err);
@@ -205,8 +218,12 @@ export function Board({ boardType, pipeline, rolUsuario = "visualizador" }: { bo
 
   useEffect(() => stopAutoScroll, [stopAutoScroll]);
 
+  // Mouse: arrastra tras moverse 8px (ágil en escritorio). Táctil: requiere
+  // mantener pulsado 200ms antes de arrastrar, para que deslizar el tablero no
+  // arrastre tarjetas por accidente (QA 4.10).
   const sensors = useSensors(
-    useSensor(PointerSensor, { activationConstraint: { distance: 8 } })
+    useSensor(MouseSensor, { activationConstraint: { distance: 8 } }),
+    useSensor(TouchSensor, { activationConstraint: { delay: 200, tolerance: 8 } })
   );
 
   function handleDragEnd(event: DragEndEvent) {
@@ -221,10 +238,70 @@ export function Board({ boardType, pipeline, rolUsuario = "visualizador" }: { bo
 
   const selectedCard = cards.find((c) => c.id === selectedCardId) ?? null;
 
+  // Botones de exportar/importar, reutilizados en línea (escritorio) y dentro del
+  // menú "Más acciones" (celular). En el menú ocupan todo el ancho y 44px de alto.
+  function renderActions(menu: boolean) {
+    const base = menu
+      ? "flex min-h-[44px] w-full items-center justify-start rounded-md border border-neutral-700 px-3 py-2.5 text-left text-sm text-neutral-300 hover:border-deinsa-orange hover:text-deinsa-orange disabled:cursor-not-allowed disabled:opacity-50"
+      : "rounded-md border border-neutral-700 px-3 py-1.5 text-xs text-neutral-300 hover:border-deinsa-orange hover:text-deinsa-orange disabled:cursor-not-allowed disabled:opacity-50";
+    const close = () => setActionsOpen(false);
+    return (
+      <>
+        <button
+          type="button"
+          onClick={() => {
+            close();
+            handleExportPdf();
+          }}
+          disabled={exporting !== null}
+          className={base}
+        >
+          {exporting === "pdf" ? "Generando..." : "Exportar PDF"}
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            close();
+            handleExportExcel();
+          }}
+          disabled={exporting !== null}
+          className={base}
+        >
+          {exporting === "excel" ? "Generando..." : "Exportar Excel"}
+        </button>
+        {puedeEditar && (
+          <>
+            <button
+              type="button"
+              onClick={() => {
+                close();
+                downloadImportTemplate();
+              }}
+              className={base}
+            >
+              Plantilla de importación
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                close();
+                importInputRef.current?.click();
+              }}
+              disabled={importing}
+              className={base}
+            >
+              {importing ? "Importando..." : "Importar Excel"}
+            </button>
+          </>
+        )}
+      </>
+    );
+  }
+
   if (error) {
     return (
       <div className="m-6 rounded-lg border border-red-900 bg-red-950/40 p-4 text-sm text-red-300">
-        No se pudo conectar con Firebase: {error}
+        No se pudo conectar con la base de datos: {error}
       </div>
     );
   }
@@ -236,58 +313,47 @@ export function Board({ boardType, pipeline, rolUsuario = "visualizador" }: { bo
   return (
     <DndContext id={`board-${boardType}`} sensors={sensors} onDragEnd={handleDragEnd}>
       <ZadarmaPhone />
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 px-6 pt-4">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 px-4 pt-4 sm:px-6">
         <SearchBar
           value={search}
           onChange={setSearch}
           placeholder="Buscar por nombre, contacto o correo..."
         />
-        <div className="flex items-center gap-2">
+
+        {/* Escritorio: acciones en línea */}
+        <div className="hidden items-center gap-2 md:flex">{renderActions(false)}</div>
+
+        {/* Celular: menú "Más acciones" (evita que los botones se partan) */}
+        <div ref={actionsRef} className="relative md:hidden">
           <button
             type="button"
-            onClick={handleExportPdf}
-            disabled={exporting !== null}
-            className="rounded-md border border-neutral-700 px-3 py-1.5 text-xs text-neutral-300 hover:border-deinsa-orange hover:text-deinsa-orange disabled:cursor-not-allowed disabled:opacity-50"
+            onClick={() => setActionsOpen((v) => !v)}
+            aria-haspopup="menu"
+            aria-expanded={actionsOpen}
+            className="flex min-h-[44px] items-center gap-2 rounded-md border border-neutral-700 px-3 py-2 text-sm text-neutral-300 hover:border-deinsa-orange hover:text-deinsa-orange"
           >
-            {exporting === "pdf" ? "Generando..." : "Exportar PDF"}
+            Más acciones
+            <span className={`text-xs transition-transform ${actionsOpen ? "rotate-180" : ""}`}>▾</span>
           </button>
-          <button
-            type="button"
-            onClick={handleExportExcel}
-            disabled={exporting !== null}
-            className="rounded-md border border-neutral-700 px-3 py-1.5 text-xs text-neutral-300 hover:border-deinsa-orange hover:text-deinsa-orange disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            {exporting === "excel" ? "Generando..." : "Exportar Excel"}
-          </button>
-          
-          {/* 🔥 Solo renderizamos los botones de importación si el usuario NO es visualizador */}
-          {puedeEditar && (
-            <>
-              <button
-                type="button"
-                onClick={() => downloadImportTemplate()}
-                className="rounded-md border border-neutral-700 px-3 py-1.5 text-xs text-neutral-300 hover:border-deinsa-orange hover:text-deinsa-orange"
-              >
-                Plantilla de importación
-              </button>
-              <button
-                type="button"
-                onClick={() => importInputRef.current?.click()}
-                disabled={importing}
-                className="rounded-md border border-neutral-700 px-3 py-1.5 text-xs text-neutral-300 hover:border-deinsa-orange hover:text-deinsa-orange disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                {importing ? "Importando..." : "Importar Excel"}
-              </button>
-              <input
-                ref={importInputRef}
-                type="file"
-                accept=".xlsx"
-                onChange={handleImportFile}
-                className="hidden"
-              />
-            </>
+          {actionsOpen && (
+            <div
+              role="menu"
+              className="absolute right-0 top-full z-20 mt-1 flex w-60 max-w-[85vw] flex-col gap-1 rounded-md border border-neutral-700 bg-neutral-900 p-2 shadow-xl"
+            >
+              {renderActions(true)}
+            </div>
           )}
         </div>
+
+        {puedeEditar && (
+          <input
+            ref={importInputRef}
+            type="file"
+            accept=".xlsx"
+            onChange={handleImportFile}
+            className="hidden"
+          />
+        )}
       </div>
 
       {exportError && (
@@ -299,6 +365,20 @@ export function Board({ boardType, pipeline, rolUsuario = "visualizador" }: { bo
       {importError && (
         <div className="mx-6 mt-2 shrink-0 rounded-md border border-red-900 bg-red-950/40 px-3 py-2 text-xs text-red-300">
           {importError}
+        </div>
+      )}
+
+      {conflict && (
+        <div className="mx-6 mt-2 flex shrink-0 items-start justify-between gap-3 rounded-md border border-amber-800 bg-amber-950/40 px-3 py-2 text-xs text-amber-200">
+          <span>{conflict}</span>
+          <button
+            type="button"
+            onClick={dismissConflict}
+            className="shrink-0 text-amber-300 hover:text-amber-100"
+            aria-label="Cerrar aviso"
+          >
+            ✕
+          </button>
         </div>
       )}
 
@@ -317,7 +397,7 @@ export function Board({ boardType, pipeline, rolUsuario = "visualizador" }: { bo
             onClick={() =>
               scrollRef.current?.scrollBy({ left: -ARROW_SCROLL_STEP, behavior: "smooth" })
             }
-            className={`absolute left-0 top-1/2 z-10 flex h-20 w-11 -translate-y-1/2 items-center justify-center rounded-r-full border border-l-0 border-neutral-700 bg-neutral-900/80 text-4xl text-neutral-200 shadow-lg backdrop-blur transition-opacity duration-200 hover:border-deinsa-orange hover:text-deinsa-orange ${
+            className={`absolute left-0 top-1/2 z-10 hidden h-20 w-11 -translate-y-1/2 items-center justify-center rounded-r-full border border-l-0 border-neutral-700 bg-neutral-900/80 text-4xl text-neutral-200 shadow-lg backdrop-blur transition-opacity duration-200 hover:border-deinsa-orange hover:text-deinsa-orange md:flex ${
               canScrollLeft ? "opacity-100" : "pointer-events-none opacity-0"
             }`}
           >
@@ -326,7 +406,7 @@ export function Board({ boardType, pipeline, rolUsuario = "visualizador" }: { bo
 
           <div
             ref={scrollRef}
-            className="board-scroll flex h-full gap-4 overflow-x-auto p-6 pb-4"
+            className="board-scroll flex h-full gap-4 overflow-x-auto p-4 pb-20 sm:p-6 sm:pb-4"
           >
             {columns.map((column) => (
               <Column
@@ -351,7 +431,7 @@ export function Board({ boardType, pipeline, rolUsuario = "visualizador" }: { bo
             onClick={() =>
               scrollRef.current?.scrollBy({ left: ARROW_SCROLL_STEP, behavior: "smooth" })
             }
-            className={`absolute right-0 top-1/2 z-10 flex h-20 w-11 -translate-y-1/2 items-center justify-center rounded-l-full border border-r-0 border-neutral-700 bg-neutral-900/80 text-4xl text-neutral-200 shadow-lg backdrop-blur transition-opacity duration-200 hover:border-deinsa-orange hover:text-deinsa-orange ${
+            className={`absolute right-0 top-1/2 z-10 hidden h-20 w-11 -translate-y-1/2 items-center justify-center rounded-l-full border border-r-0 border-neutral-700 bg-neutral-900/80 text-4xl text-neutral-200 shadow-lg backdrop-blur transition-opacity duration-200 hover:border-deinsa-orange hover:text-deinsa-orange md:flex ${
               canScrollRight ? "opacity-100" : "pointer-events-none opacity-0"
             }`}
           >
@@ -365,10 +445,11 @@ export function Board({ boardType, pipeline, rolUsuario = "visualizador" }: { bo
           card={selectedCard}
           itemLabel={itemLabel}
           itemOfPhrase={itemOfPhrase}
+          deletePhrase={BOARD_ITEM_DELETE_PHRASE[boardType]}
           onClose={() => setSelectedCardId(null)}
           onSave={updateCard}
           onDelete={deleteCard}
-          readonly={!puedeEditar} 
+          readonly={!puedeEditar}
         />
       )}
 

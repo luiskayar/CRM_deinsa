@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
-import { DEFAULT_PIPELINE, PIPELINE_NAME_MAX_LENGTH } from "@/lib/constants";
+import { PIPELINE_NAME_MAX_LENGTH, PROTECTED_PIPELINE_ID } from "@/lib/constants";
 import { BoardType, Pipeline } from "@/lib/types";
 
 const INPUT_CLASS =
@@ -24,12 +24,15 @@ export function PipelineSelector({
   currentPipelineId,
   canManage,
   canDelete,
+  fullWidth = false,
 }: {
   currentPipelineId: string;
   /** Crear y renombrar pipelines: administradores y usuarios (5.2.2). */
   canManage: boolean;
   /** Eliminar pipelines: solo administradores. */
   canDelete: boolean;
+  /** En celular, ocupa todo el ancho disponible (QA 4.2). */
+  fullWidth?: boolean;
 }) {
   const router = useRouter();
   const pathname = usePathname();
@@ -160,9 +163,14 @@ export function PipelineSelector({
         setError(await readError(res, "No se pudo eliminar el pipeline."));
         return;
       }
-      setPipelines((prev) => prev.filter((p) => p.id !== toDelete.id));
+      const remaining = pipelines.filter((p) => p.id !== toDelete.id);
+      setPipelines(remaining);
       setToDelete(null);
-      if (toDelete.id === currentPipelineId) goTo(DEFAULT_PIPELINE.id);
+      if (toDelete.id === currentPipelineId) {
+        // Saltar al primer pipeline que quede; si no queda ninguno, a la raíz.
+        if (remaining.length > 0) goTo(remaining[0].id);
+        else router.push("/");
+      }
     } catch (err) {
       console.error(err);
       setError("No se pudo eliminar el pipeline.");
@@ -174,13 +182,15 @@ export function PipelineSelector({
   const current = pipelines.find((p) => p.id === currentPipelineId);
 
   return (
-    <div ref={containerRef} className="relative">
+    <div ref={containerRef} className={`relative ${fullWidth ? "w-full" : ""}`}>
       <button
         type="button"
         onClick={toggle}
         aria-haspopup="listbox"
         aria-expanded={open}
-        className="flex min-w-44 items-center justify-between gap-3 rounded-md border border-neutral-700 bg-neutral-900 px-3 py-1.5 text-sm text-neutral-100 hover:border-deinsa-orange"
+        className={`flex min-h-[44px] items-center justify-between gap-3 rounded-md border border-neutral-700 bg-neutral-900 px-3 py-1.5 text-sm text-neutral-100 hover:border-deinsa-orange ${
+          fullWidth ? "w-full" : "min-w-44"
+        }`}
       >
         <span className="truncate">{current?.name ?? "Seleccionar pipeline"}</span>
         <span className={`text-xs text-neutral-400 transition-transform ${open ? "rotate-180" : ""}`}>
@@ -190,7 +200,9 @@ export function PipelineSelector({
 
       {open && (
         <div
-          className="absolute left-0 top-full z-30 mt-1 w-72 overflow-hidden rounded-md border border-neutral-700 bg-neutral-900 shadow-xl"
+          className={`absolute left-0 top-full z-30 mt-1 max-w-[calc(100vw-2rem)] overflow-hidden rounded-md border border-neutral-700 bg-neutral-900 shadow-xl ${
+            fullWidth ? "w-full" : "w-72"
+          }`}
           onKeyDown={(e) => {
             if (e.key === "Escape" && !toDelete) close();
           }}
@@ -243,7 +255,7 @@ export function PipelineSelector({
                 );
               }
 
-              const editable = canManage && pipeline.id !== DEFAULT_PIPELINE.id;
+              const editable = canManage;
               return (
                 <li
                   key={pipeline.id}
@@ -272,7 +284,7 @@ export function PipelineSelector({
                       >
                         ✎
                       </button>
-                      {canDelete && (
+                      {canDelete && pipeline.id !== PROTECTED_PIPELINE_ID && (
                         <button
                           type="button"
                           onClick={() => {
